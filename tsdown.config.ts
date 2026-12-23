@@ -19,10 +19,17 @@ const remote: UserConfig = {
   minify: true,
   entry: { remote: 'lib/types/remote/bootstrap.js' }, outDir: 'lib', format: 'esm', platform: 'browser', target: 'es2022', clean: false, dts: false,
   deps: { onlyBundle: false, alwaysBundle: [/./] },
-  define: { 'process.env.NODE_ENV': JSON.stringify('production'), 'process.env.CORDIS_SHARED': 'undefined', 'process.versions.node': JSON.stringify('0.0.0'), 'process.execArgv': '[]' },
+  define: {
+    'process.env.NODE_ENV': JSON.stringify('production'), 'process.env.CORDIS_SHARED': 'undefined',
+    'process.versions.node': JSON.stringify('0.0.0'), 'process.execArgv': '[]',
+    // cordis-plugin-loader's browser branch still reads these before delegating to the page module system.
+    'process.platform': JSON.stringify('browser'), 'process.pid': '1', 'process.emit': '(() => false)',
+  },
   alias: {
     'node:module': fileURLToPath(new URL('./src/remote/node-module.ts', import.meta.url)),
-    ...Object.fromEntries(['node:fs', 'node:fs/promises', 'node:path', 'node:url'].map(id => [id, fileURLToPath(new URL('./src/remote/node-unavailable.ts', import.meta.url))])),
+    ...Object.fromEntries(['node:fs', 'node:fs/promises', 'node:path', 'node:url', 'node:timers/promises'].map(id => [id, fileURLToPath(new URL('./src/remote/node-unavailable.ts', import.meta.url))])),
+    'react': fileURLToPath(new URL('./src/remote/react-shim.ts', import.meta.url)),
+    'react-dom/client': fileURLToPath(new URL('./src/remote/react-dom-client-shim.ts', import.meta.url)),
   },
   plugins: [{
     name: 'bundled-runtime-licenses',

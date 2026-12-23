@@ -12,6 +12,8 @@ import { injectBoot } from './boot.js'
 import type { Accent } from './accent.js'
 
 export const MANAGE_PATH = '/api/dsh-remote-control/manage'
+/** Owner-only logical channel for the in-app panel; remote devices keep using MANAGE_PATH through this gateway. */
+export const LOCAL_RPC_CHANNEL = '/dsh-remote-control'
 /** Set by the gateway on every request it forwards; the Host's local-only handlers refuse it. */
 export const REMOTE_MARK = 'x-dsh-rc-remote'
 export interface GatewayOptions {
@@ -143,6 +145,10 @@ export class Gateway {
       catch (error) { json(res, 400, { error: error instanceof Error ? error.message : '操作失败。' }) }
       return
     }
+    // The owner-only RPC channel serves the local DSH page. A paired phone already
+    // has its own gateway-mediated management route above and must never reach the
+    // Host channel that performs first-device approval.
+    if (url.pathname === LOCAL_RPC_CHANNEL || url.pathname.startsWith(`${LOCAL_RPC_CHANNEL}/`)) { json(res, 403, { error: '该管理入口仅限本机界面使用。' }); return }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html') && this.options.index) {
       const ui = url.searchParams.get('ui')
       const html = injectBoot(await this.options.index(ui === 'custom' || ui === 'native' ? ui : undefined))
@@ -189,6 +195,7 @@ export class Gateway {
     const device = this.device(req)
     if (!device || !this.validHost(req) || !sameOrigin(req) || !safePath(req.url ?? '/')) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return }
     const url = new URL(req.url ?? '/', 'http://gateway.invalid')
+    if (url.pathname === LOCAL_RPC_CHANNEL || url.pathname.startsWith(`${LOCAL_RPC_CHANNEL}/`)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return }
     if (url.pathname === '/rc/sse') {
       const target = url.searchParams.get('path') ?? ''
       if (!safePath(target) || target.startsWith('/rc/') || decodeURIComponent(target.split('?')[0]!) === MANAGE_PATH) { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return }

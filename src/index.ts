@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { PairingService } from './pairing.js'
-import { Gateway, MANAGE_PATH, REMOTE_MARK } from './gateway.js'
+import { Gateway, LOCAL_RPC_CHANNEL, MANAGE_PATH, REMOTE_MARK } from './gateway.js'
 import { TunnelManager, ROUTES, ROUTE_IDS, isTemporaryHost, type Route } from './tunnel.js'
 import { body, gzipFor, isLoopback, json, sameOrigin } from './http.js'
 import { gzipSync } from 'node:zlib'
@@ -55,16 +55,68 @@ export function lanAddresses(interfaces = networkInterfaces()): string[] {
   return (usable.length ? usable : ranked).map(item => item.row.address)
 }
 
-/** Exchange the Host's launch token entirely inside the process. */
-export function hostCookie(connection: Context['connection'], port: number): string {
+/**
+ * Obtain a browser session for the gateway's privileged loopback leg.
+ *
+ * DSH 0.3 removed the old `connection.authenticatedUrl` / `authorizeIndex`
+ * helpers. The Token provider now publishes its process launch URL through
+ * `webserver/entry-url`; exchanging that one-use URL at the loopback listener
+ * mints the same signed browser Cookie a normal local browser receives.
+ */
+export async function hostCookie(ctx: Context, port: number, signal?: AbortSignal): Promise<string> {
   const base = `http://127.0.0.1:${port}/`
-  const authenticated = new URL(connection.authenticatedUrl(base))
-  let cookie = ''
-  connection.authorizeIndex({ method: 'GET', url: authenticated.pathname + authenticated.search, headers: { host: `127.0.0.1:${port}` } }, {
-    writeHead(_status, headers) { cookie = headers?.['set-cookie']?.split(';')[0] ?? '' }, end() {},
+  const entries: Array<{ label?: string; url: string; open?: boolean }> = []
+  ;(ctx as any).emit(ctx.webServer, 'webserver/entry-url', base, entries)
+  const root = new URL(base)
+  const entry = entries.find(candidate => {
+    try {
+      const url = new URL(candidate.url)
+      return url.origin === root.origin && url.pathname === root.pathname && url.searchParams.getAll('token').length === 1 && Boolean(url.searchParams.get('token'))
+    } catch { return false }
   })
-  if (!cookie) throw new Error('DSH 宿主认证接口无法建立内部会话。')
+  if (!entry) throw new Error('DSH 宿主未提供启动令牌登录地址，无法建立内部会话。')
+  const timeout = AbortSignal.timeout(3_000)
+  let response: Response
+  try {
+    response = await fetch(entry.url, { method: 'GET', redirect: 'manual', headers: { accept: 'text/html' }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+  } catch (failure) {
+    if (signal?.aborted) throw new Error('启动已取消。')
+    if (timeout.aborted) throw new Error('DSH 宿主认证接口响应超时。')
+    throw failure
+  }
+  const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [response.headers.get('set-cookie') ?? '']
+  await response.body?.cancel().catch(() => {})
+  const cookie = cookies.map(value => value.split(';')[0]?.trim() ?? '').find(value => value.length > 0) ?? ''
+  if (!cookie) throw new Error(`DSH 宿主认证接口无法建立内部会话（HTTP ${response.status}）。`)
   return cookie
+}
+
+/**
+ * During a cold DSH start `webServer` can become injectable before the token
+ * provider that answers `webserver/entry-url` has registered its listener.
+ * Keep the plugin's own setup synchronous (so its RPC bridge is registered
+ * immediately), and wait for that listener only when a credential is needed.
+ */
+export async function hostCookieWhenReady(ctx: Context, port: number, attempts = 120, delayMs = 250, signal?: AbortSignal): Promise<string> {
+  let lastFailure: unknown
+  const deadline = Date.now() + Math.max(delayMs, attempts * delayMs)
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (signal?.aborted) throw new Error('启动已取消。')
+    try {
+      return await hostCookie(ctx, port, signal)
+    } catch (failure) {
+      lastFailure = failure
+      if (signal?.aborted) throw new Error('启动已取消。')
+      const remaining = deadline - Date.now()
+      if (attempt + 1 >= attempts || remaining <= 0) break
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => { clearTimeout(timer); reject(new Error('启动已取消。')) }
+        const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve() }, Math.min(delayMs, remaining))
+        signal?.addEventListener('abort', abort, { once: true })
+      })
+    }
+  }
+  throw lastFailure instanceof Error ? lastFailure : new Error('DSH 宿主认证接口尚未就绪。')
 }
 
 export async function apply(ctx: Context, config: Config = {}): Promise<void> {
@@ -94,7 +146,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   let tunnel: TunnelManager | undefined
   let enabled = false, busy = false, disposed = false
   let activeMode: Mode | undefined
-  let generation = 0
+  let generation = 0, startup: AbortController | undefined
   let qr: { token: string; expiresAt: number } | undefined
   const pairing = new PairingService({ file: join(storage, 'devices.json'), onRevoke: id => gateway?.revoke(id), isOnline: id => gateway?.onlineIds().includes(id) ?? false })
   const ownedServer = !ctx.get('webServer')
@@ -103,9 +155,13 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   ctx.effect(() => () => { disposed = true; return shutdown() }, 'remote-control cleanup')
 
   ctx.inject(['webServer'], async ready => {
+    try {
     const upstreamPort = ready.webServer.port
     if (!upstreamPort) throw new Error('DSH WebServer 尚未就绪。')
-    let credential = hostCookie(ready.connection, upstreamPort)
+    // Filled by start() once the host's one-use launch URL is available. Do not
+    // await that here: it would leave the desktop RPC bridge unregistered during
+    // cold boot (HTTP 405) if the auth provider is still starting.
+    let credential = ''
     const require = createRequire(import.meta.url)
     // Prefer the running host's own web frontend so the native UI always matches the
     // host version; fall back to the copy this package depends on.
@@ -123,7 +179,10 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         html = html.replace(/<script type="module"[^>]*src="[^"]+"[^>]*><\/script>/, '<script type="module" src="/rc-assets/remote.js"></script><link rel="stylesheet" href="/rc-assets/style.css">')
           .replace('<div id="root"></div>', '<div id="root"><p>正在加载远程界面…</p><a href="/?ui=native">打开原生界面</a></div>')
       } else {
-        html = html.replace('</body>', '<a href="/?ui=custom" style="position:fixed;right:12px;bottom:8px;z-index:10000;padding:6px 12px;background:Canvas;color:CanvasText;border:1px solid currentColor;border-radius:8px;font:13px system-ui">返回自定义界面</a></body>')
+        // Never overlay the native interface with a fixed control. Mark only the
+        // gateway-served native page so the plugin's own Client half can expose a
+        // return action in the native sidebar, which is closed while chatting.
+        html = html.replace('</head>', '<script>globalThis.__DSH_RC_REMOTE_NATIVE__=true</script></head>')
       }
       return ready.webServer.renderIndex(html.replace('<title>DeepSeek Harness</title>', '<title>DSH · 远程</title>'), ready.connection.browserPeer)
     }
@@ -187,6 +246,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     }
     const stop = async () => {
       ++generation
+      startup?.abort(); startup = undefined
       enabled = false; activeMode = undefined; qr = undefined; pairing.invalidate()
       const current = gateway, currentTunnel = tunnel; gateway = undefined; tunnel = undefined
       await Promise.allSettled([currentTunnel?.stop(), current?.close()])
@@ -199,13 +259,17 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       if (busy) throw new Error('连接操作正在进行，请稍后再试。')
       if (preferences.mode === 'fixed') throw new Error('这种连接方式暂不可用，请选择“同一 Wi‑Fi”或“任意网络”。')
       busy = true; error = undefined
-      let ticket: number | undefined
+      let ticket: number | undefined, controller: AbortController | undefined
       try {
         const mode = preferences.mode, route = preferences.route
+        // Reserve this start before the first await. A concurrent local/remote stop
+        // increments generation and aborts the credential exchange below.
+        const stopping = stop(); controller = new AbortController(); startup = controller; ticket = generation
+        await stopping; if (disposed || ticket !== generation || controller.signal.aborted) return
         const proxy = preferences.proxyMode === 'manual' ? preferences.proxy : preferences.proxyMode === 'system' && mode === 'public' ? (await systemProxy(true))?.url : undefined
-        const stopping = stop(); ticket = generation
-        await stopping; if (disposed || ticket !== generation) return
-        credential = hostCookie(ready.connection, upstreamPort)
+        if (disposed || ticket !== generation || controller.signal.aborted) return
+        credential = await hostCookieWhenReady(ready, upstreamPort, 120, 250, controller.signal)
+        if (disposed || ticket !== generation || controller.signal.aborted) return
         const create = () => new Gateway({ pairing, upstreamPort, upstreamCookie: () => credential, manage, index: renderIndex, asset, addresses: mode === 'lan' ? lanAddresses : undefined, accent: () => preferences.accent, onError: (error, path) => { ctx.logger.warn('远程请求 %s 处理失败：%s', path, error instanceof Error ? (error.stack ?? error.message) : String(error)) } })
         const host = mode === 'lan' ? '0.0.0.0' : '127.0.0.1'
         let next = gateway = create()
@@ -218,7 +282,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
           next = gateway = create(); await next.listen(host, 0)   // taken by something else since
         }
         if (!config.gatewayPort && next.port !== preferences.port) { preferences = { ...preferences, port: next.port }; try { savePreferences() } catch { /* only a convenience */ } }
-        if (disposed || ticket !== generation) { await next.close(); return }
+        if (disposed || ticket !== generation || controller.signal.aborted) { await next.close(); return }
         enabled = true; activeMode = mode; qr = pairing.issue()
         if (mode === 'public') {
           const currentTunnel = tunnel = new TunnelManager(next, message => {
@@ -226,8 +290,8 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
           }); await currentTunnel.start(proxy, [route], join(storage, 'known_hosts'))
           if (disposed || ticket !== generation) await currentTunnel.stop()
         }
-      } catch (failure) { if (ticket === generation) { error = failure instanceof Error ? failure.message : '启动失败。'; await stop() }; throw failure }
-      finally { busy = false }
+      } catch (failure) { if (ticket === generation && !controller?.signal.aborted) { error = failure instanceof Error ? failure.message : '启动失败。'; await stop() }; throw failure }
+      finally { if (startup === controller) startup = undefined; busy = false }
     }
     async function manage(input: Record<string, unknown>, local: boolean): Promise<unknown> {
       switch (input.action) {
@@ -236,13 +300,13 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         case 'requests': return { enabled, accent: preferences.accent, requests: local ? pairing.requests() : [] }
         case 'scheduleCapabilities': return { available: !!ready.get('schedule') }
         case 'scheduleCreate': {
-          const service = ready.get('schedule') as { create(sessionId: string, request: unknown): Promise<unknown> } | undefined
+          const service = ready.get('schedule') as { create(request: unknown, actorSessionId?: string): Promise<unknown> } | undefined
           if (!service) throw new Error('此宿主尚未启用自动化服务。请在插件管理中启用实验性自动化插件。')
           if (typeof input.sessionId !== 'string' || !input.request || typeof input.request !== 'object') throw new Error('自动化请求格式不正确。')
-          // rc.2 exposes list/update/delete over Remote but no create RPC.
-          // Delegate directly to the existing Host service, retaining its validation,
-          // persistence and scheduling semantics; no second task database.
-          return service.create(input.sessionId, input.request)
+          // Keep the legacy panel bridge on the rc.4 contract too: the request is
+          // authoritative (title, prompt, timing, target); the actor session only
+          // identifies which live Session receives change notices.
+          return service.create(input.request, input.sessionId)
         }
         case 'start': if (!enabled) await start(); return status(local)
         case 'switch': {
@@ -288,7 +352,8 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       }
     }
     const localHandler = async (req: IncomingMessage, res: ServerResponse) => {
-      const rejection = ready.connection.requestRejection(req)
+      const admission = (ready.connection as any).admit({ headers: req.headers, method: req.method, url: req.url, socket: req.socket })
+      const rejection = 'rejection' in admission ? admission.rejection : undefined
       // The gateway is itself a loopback caller holding the Host session; what it forwards is never local.
       if (rejection || req.headers[REMOTE_MARK] !== undefined || !isLoopback(req.socket.remoteAddress) || !sameOrigin(req)) { json(res, rejection ?? 403, { error: '本机面板需要宿主认证和本机连接。' }); return }
       if (req.method !== 'POST') { json(res, 405, { error: 'POST only' }); return }
@@ -296,13 +361,22 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       catch (failure) { json(res, 400, { error: failure instanceof Error ? failure.message : '操作失败。' }) }
     }
     ready.effect(() => ready.webServer.register({ kind: 'exact', path: MANAGE_PATH, handler: localHandler }), 'remote-control local management')
-    // Desktop's trusted IPC/Fetch carrier bypasses node:http. The outer gateway
-    // handles this exact route itself and never forwards remote approval requests.
-    ready.effect(() => ready.connection.fetch.register({ path: MANAGE_PATH, methods: ['POST'], requestBody: 'buffered', fetch: async request => {
-      if (request.headers.has(REMOTE_MARK)) return Response.json({ error: '本机面板需要宿主认证和本机连接。' }, { status: 403 })
-      try { const input = await request.json(); return Response.json(await manage(input as Record<string, unknown>, true), { headers: { 'cache-control': 'no-store' } }) }
-      catch (failure) { return Response.json({ error: failure instanceof Error ? failure.message : '操作失败。' }, { status: 400 }) }
-    } }), 'remote-control Desktop management')
+    // Desktop's trusted carrier is no longer a generic HTTP fetch proxy in DSH 0.3:
+    // it speaks Connection RPC envelopes. Expose the local panel on an owner-only
+    // logical channel; the gateway refuses this channel from paired phones.
+    ready.effect(() => (ready.connection as any).rpc.handle(LOCAL_RPC_CHANNEL, async (endpoint: string, payload: unknown) => {
+      if (endpoint !== 'manage') return { ok: false, error: { code: 'remote-control/unknown-endpoint', message: '未知的远程控制操作。', details: {} } }
+      try {
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('请求格式不正确。')
+        return { ok: true, value: await manage(payload as Record<string, unknown>, true) }
+      } catch (failure) {
+        return { ok: false, error: { code: 'remote-control/refused', message: failure instanceof Error ? failure.message : '操作失败。', details: {} } }
+      }
+    }), 'remote-control Desktop management')
     if (preferences.autoStart && !disposed) await start().catch(() => {})
+    } catch (failure) {
+      ctx.logger.warn('远程控制初始化失败：%s', failure instanceof Error ? (failure.stack ?? failure.message) : String(failure))
+      throw failure
+    }
   })
 }

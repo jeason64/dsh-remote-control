@@ -42,6 +42,7 @@ export class TunnelManager {
   private monitor?: ReturnType<typeof setInterval>
   private failures = 0
   private checking = false
+  private probeSequence = 0
   private lastFailure = ''
   private proxy?: ProxyAgent
   private undici?: typeof import('undici')
@@ -127,7 +128,10 @@ export class TunnelManager {
   }
 
   private async probe(generation: number): Promise<void> {
-    if (!this.url || this.checking) return
+    if (!this.url) return
+    // A newer address supersedes any probe already in flight. Never let an old
+    // probe's success mark the replacement address ready without testing it.
+    const sequence = ++this.probeSequence
     this.checking = true
     let healthy = false
     try {
@@ -146,8 +150,8 @@ export class TunnelManager {
       const code = (failure as { cause?: { code?: string }; name?: string }).cause?.code
       this.lastFailure = code && /^[A-Z_0-9]+$/.test(code) ? code : (failure as Error).name === 'TimeoutError' ? '请求超时' : '网络请求失败'
     }
-    finally { this.checking = false }
-    if (generation !== this.generation) return
+    finally { if (sequence === this.probeSequence) this.checking = false }
+    if (generation !== this.generation || sequence !== this.probeSequence) return
     if (healthy) {
       this.failures = 0; this.phase = 'ready'; this.everReady = true; this.warning = undefined; clearTimeout(this.timer)
       if (!this.monitor) { this.monitor = setInterval(() => { void this.probe(generation) }, 30000); this.monitor.unref() }

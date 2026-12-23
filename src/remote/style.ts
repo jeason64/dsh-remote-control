@@ -254,4 +254,32 @@ fieldset.rc-card{border:1px solid var(--rc-line);box-shadow:none}
 .rc-compat [style*="min-width"]{min-width:0!important}
 }
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+/* Rich replies rendered locally from Markdown tokens (no host React needed). */
+.rc-markdown{min-width:0;overflow-wrap:anywhere}
+.rc-markdown>:first-child{margin-top:0}
+.rc-markdown>:last-child{margin-bottom:0}
+.rc-markdown p{margin:0 0 12px}
+.rc-md-heading{margin:18px 0 8px;font-weight:650;line-height:1.35;letter-spacing:-.01em}
+h1.rc-md-heading{font-size:24px}
+h2.rc-md-heading{font-size:21px}
+h3.rc-md-heading{font-size:18px}
+h4.rc-md-heading,h5.rc-md-heading,h6.rc-md-heading{font-size:16px}
+.rc-markdown strong{font-weight:650}
+.rc-markdown a{color:var(--rc-accent);text-decoration:underline;text-underline-offset:2px}
+.rc-markdown :not(pre)>code{padding:.12em .4em;border-radius:6px;background:var(--rc-soft);font:0.9em/1.5 var(--rc-mono)}
+.rc-markdown .rc-md-code{margin:12px 0;padding:12px 14px;max-width:100%;overflow-x:auto;border-radius:12px;background:var(--rc-soft);font:13px/1.65 var(--rc-mono);white-space:pre;tab-size:2;letter-spacing:0}
+.rc-markdown .rc-md-code code{font:inherit;background:transparent;padding:0}
+.rc-markdown blockquote{margin:10px 0;padding:2px 0 2px 14px;border-left:3px solid var(--rc-line);color:var(--rc-muted)}
+.rc-markdown ul,.rc-markdown ol{margin:6px 0 12px;padding-left:1.45em}
+.rc-markdown li{margin:3px 0}
+.rc-markdown li>ul,.rc-markdown li>ol{margin:3px 0}
+.rc-markdown .rc-md-task{margin:0 .35em 0 -1.25em;vertical-align:middle}
+.rc-markdown .rc-md-table-wrap{margin:12px 0;max-width:100%;overflow-x:auto;border:1px solid var(--rc-line);border-radius:12px;background:var(--rc-paper)}
+.rc-markdown .rc-md-table{width:max-content;min-width:100%;border-collapse:collapse;margin:0}
+.rc-markdown .rc-md-table th,.rc-markdown .rc-md-table td{padding:8px 12px;border-bottom:1px solid var(--rc-line);text-align:left;vertical-align:top;font-size:14px;line-height:1.55}
+.rc-markdown .rc-md-table th{background:var(--rc-soft);font-weight:600;white-space:nowrap}
+.rc-markdown .rc-md-table tr:last-child td{border-bottom:0}
+.rc-markdown .rc-md-hr{margin:16px 0;border:0;border-top:1px solid var(--rc-line)}
+.rc-markdown .rc-md-image{max-width:100%;height:auto;border-radius:12px}
+.rc-markdown .rc-md-html{white-space:pre-wrap}
 `

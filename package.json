@@ -1,18 +1,25 @@
 {
   "name": "@copylee/dsh-remote-control",
-  "version": "0.2.11",
+  "version": "0.2.13",
   "description": "DSH 扫码远程控制：独立移动界面、本机确认配对、untun 免费公网穿透与局域网直连",
   "icon": "assets/icon.svg",
   "type": "module",
   "license": "MIT",
   "author": "copylee",
+  "contributors": [
+    {
+      "name": "jeason64",
+      "url": "https://github.com/jeason64"
+    }
+  ],
+  "private": true,
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/copylee711/dsh-remote-control.git"
+    "url": "git+https://github.com/jeason64/dsh-remote-control.git"
   },
-  "homepage": "https://github.com/copylee711/dsh-remote-control#readme",
+  "homepage": "https://github.com/jeason64/dsh-remote-control#readme",
   "bugs": {
-    "url": "https://github.com/copylee711/dsh-remote-control/issues"
+    "url": "https://github.com/jeason64/dsh-remote-control/issues"
   },
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
@@ -38,7 +45,8 @@
     "LICENSE"
   ],
   "engines": {
-    "node": "^22.19.0 || >=24.0.0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.3.0-rc.4"
   },
   "packageManager": "pnpm@10.28.0",
   "publishConfig": {
@@ -52,9 +60,6 @@
     "qrcode"
   ],
   "dsh": {
-    "engines": {
-      "dsh": ">=0.2.2-rc.1"
-    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
@@ -82,17 +87,17 @@
     "qa:sidebar-host": "node scripts/sidebar-entry-host-qa.mjs"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-web-frontend": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-web-frontend": "0.3.0-rc.4",
     "qrcode": "^1.5.4",
     "undici": "^7.30.0",
     "untun": "0.2.2",
     "ws": "^8.18.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.0 <5",
-    "@deepseek-ai/dsh-host-webserver": ">=0.2.0-rc.2",
-    "@deepseek-ai/schemastery": ">=3.18.0 <4",
-    "react": ">=18.2.0 <19"
+    "@deepseek-ai/cordis": ">=4.2.1 <5",
+    "@deepseek-ai/dsh-host-webserver": ">=0.3.0-rc.4 <0.4.0-0",
+    "@deepseek-ai/schemastery": ">=3.20.0 <4",
+    "react": ">=19.0.0 <20"
   },
   "peerDependenciesMeta": {
     "react": {
@@ -100,34 +105,35 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/cordis-plugin-loader": "1.1.0",
-    "@deepseek-ai/dsh": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-api-gateway": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-connection": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-modules": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-store": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-ui-dockkit": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-util-code-language": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-util-workspace-path": "0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "3.19.0",
+    "@deepseek-ai/cordis": "~4.2.1",
+    "@deepseek-ai/cordis-plugin-loader": "~1.2.1",
+    "@deepseek-ai/dsh": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-api-gateway": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-modules": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-store": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-dockkit": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-util-code-language": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-util-workspace-path": "0.3.0-rc.4",
+    "@deepseek-ai/schemastery": "3.20.1",
     "@playwright/test": "^1.56.0",
     "@shikijs/langs": "^4.5.0",
     "@tanstack/react-virtual": "3.13.12",
     "@tsdown/css": "^0.22.14",
     "@types/node": "^22.20.0",
     "@types/qrcode": "^1.5.5",
-    "@types/react": "~18.3.31",
-    "@types/react-dom": "18.3.7",
+    "@types/react": "~19.0.0",
+    "@types/react-dom": "~19.0.0",
     "@types/ws": "^8.18.1",
     "anser": "^2.3.5",
     "clsx": "^2.1.1",
     "diff": "^9.0.0",
     "immer": "10.1.1",
     "katex": "^0.16.47",
+    "marked": "18.4.2",
     "mdast-util-from-markdown": "^2.0.3",
     "mdast-util-gfm": "^3.1.0",
     "mdast-util-math": "^3.0.0",
@@ -140,8 +146,8 @@
     "micromark-util-sanitize-uri": "^2.0.1",
     "micromark-util-symbol": "^2.0.1",
     "micromark-util-types": "^2.0.3",
-    "react": "^18.3.1",
-    "react-dom": "18.3.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
     "shiki": "^4.5.0",
     "simple-icons": "16.31.0",
     "tsdown": "^0.22.2",

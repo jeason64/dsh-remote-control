@@ -66,7 +66,13 @@ export class PairingService {
     const expired = [...this.devices.values()].filter(d => this.now() - d.lastSeenAt >= this.idleMs)
     if (expired.length) {
       for (const device of expired) this.devices.delete(device.id)
-      this.save()
+      try { this.save() }
+      catch (failure) {
+        // Keep memory and disk consistent: an expired record that could not be
+        // removed durably stays authorized until a later save succeeds.
+        for (const device of expired) this.devices.set(device.id, device)
+        throw failure
+      }
       for (const device of expired) this.options.onRevoke?.(device.id)
     }
     for (const [id, claim] of this.pending) if (this.now() >= claim.expiresAt) this.pending.delete(id)

@@ -44,9 +44,9 @@ export function chatContent(chat: Host): ChatContent {
   }
 }
 
-/** The approval or question a session is waiting on, if any. */
-export function pendingInteraction(statuses: Host, sessionId: string): Host | undefined {
-  return typeof statuses?.get === 'function' ? statuses.get(sessionId)?.pendingInteraction ?? undefined : undefined
+/** The approval or question a session is waiting on, if any (DSH 0.3 publishes a per-Session map). */
+export function pendingInteraction(interactions: Host, sessionId: string): Host | undefined {
+  return typeof interactions?.get === 'function' ? interactions.get(sessionId) ?? undefined : undefined
 }
 
 /** What the plugin-page container needs from the Slots registry; undefined when this Host does not have it. */

@@ -1,12 +1,11 @@
 import { ask, confirmAction } from './dialog.js'
 import * as React from 'react'
-import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
-import { useStore, useLoad, useAction, value, cacheText, cachedText, type Host } from './common.js'
+import { marked } from 'marked'
+import { useStore, useLoad, useAction, value, cacheText, cachedText, label, type Host } from './common.js'
 import { Icon } from './icons.js'
 import { Picker } from './picker.js'
 import { callRemote, chatContent, pendingInteraction, CapabilityNotice, missingCapabilities } from './host.js'
 const h = React.createElement
-const markdownLabels = { code: { copyLabel: '复制代码', copiedLabel: '已复制' }, footnotes: '注释' }
 /**
  * Where an image written as a file path in a reply can be loaded from: the Host's authenticated
  * file route, as its own chat does. A relative path is taken from the session's working folder.
@@ -23,13 +22,93 @@ function imageResolver(cwd: string | undefined) {
     return new URL(`api/file?path=${encodeURIComponent(path)}`, document.baseURI).href
   } }
 }
-export function Markdown({ text, streaming = false, cwd }: { text: string; streaming?: boolean; cwd?: string }) {
-  const pathImages = React.useMemo(() => imageResolver(cwd), [cwd])
-  return h(MarkdownText, { text, streaming, labels: markdownLabels, pathImages })
+/** URLs that are safe to place in a reply rendered on the phone. Raw HTML is never injected. */
+function markdownUrl(href: unknown, image = false): string | undefined {
+  const value = String(href ?? '').trim()
+  if (/^(https?:|mailto:|#|\/|\.\/|\.\.\/)/i.test(value)) return value
+  if (image && /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(value)) return value
+  return undefined
+}
+/** Render marked's inline tokens as React text nodes and elements (no HTML strings). */
+function inlineTokens(tokens: any[] | undefined, keyPrefix: string): React.ReactNode[] {
+  return (tokens ?? []).map((token: any, index: number) => {
+    const key = `${keyPrefix}:i${index}`
+    switch (token.type) {
+      case 'text':
+      case 'escape': return token.tokens?.length ? h(React.Fragment, { key }, ...inlineTokens(token.tokens, key)) : (token.text ?? token.raw ?? '')
+      case 'strong': return h('strong', { key }, ...inlineTokens(token.tokens, key))
+      case 'em': return h('em', { key }, ...inlineTokens(token.tokens, key))
+      case 'del': return h('del', { key }, ...inlineTokens(token.tokens, key))
+      case 'codespan': return h('code', { key, className: 'rc-md-code-inline' }, token.text)
+      case 'br': return h('br', { key })
+      case 'checkbox': return h('input', { key, type: 'checkbox', checked: !!token.checked, readOnly: true, disabled: true, className: 'rc-md-task', 'aria-label': token.checked ? '已完成' : '未完成' })
+      case 'link': {
+        const href = markdownUrl(token.href)
+        const children = inlineTokens(token.tokens, key)
+        return href ? h('a', { key, href, title: token.title ?? undefined, target: href.startsWith('#') ? undefined : '_blank', rel: 'noopener noreferrer' }, ...children) : h('span', { key, title: token.href }, ...children)
+      }
+      case 'image': {
+        const src = markdownUrl(token.href, true)
+        return src ? h('img', { key, src, alt: token.text ?? '', title: token.title ?? undefined, loading: 'lazy', className: 'rc-md-image' }) : h('span', { key }, token.text || token.href)
+      }
+      case 'html': return token.text ?? token.raw ?? ''
+      default:
+        if (token.tokens?.length) return h(React.Fragment, { key }, ...inlineTokens(token.tokens, key))
+        return token.text ?? (token.type === 'br' ? h('br', { key }) : token.raw ?? '')
+    }
+  })
+}
+/** Render marked's block tokens as themed React elements. */
+function markdownBlocks(tokens: any[] | undefined, keyPrefix: string): React.ReactNode[] {
+  const out: React.ReactNode[] = []
+  for (const [index, token] of (tokens ?? []).entries()) {
+    const key = `${keyPrefix}:b${index}`
+    switch (token.type) {
+      case 'space': case 'def': break
+      case 'paragraph': out.push(h('p', { key }, ...inlineTokens(token.tokens, key))); break
+      case 'text': out.push(token.tokens?.length ? h(React.Fragment, { key }, ...inlineTokens(token.tokens, key)) : h('p', { key }, token.text ?? token.raw ?? '')); break
+      case 'heading': out.push(h(`h${Math.min(6, Math.max(1, token.depth || 2))}`, { key, className: 'rc-md-heading' }, ...inlineTokens(token.tokens, key))); break
+      case 'code': out.push(h('pre', { key, className: 'rc-md-code' }, h('code', { className: token.lang ? `language-${String(token.lang).split(/\s/)[0]}` : undefined }, token.text ?? ''))); break
+      case 'blockquote': out.push(h('blockquote', { key, className: 'rc-md-quote' }, ...markdownBlocks(token.tokens, key))); break
+      case 'list': {
+        const start = token.ordered && Number.isFinite(token.start) ? { start: token.start } : {}
+        out.push(h(token.ordered ? 'ol' : 'ul', { key, className: 'rc-md-list', ...start },
+          ...(token.items ?? []).map((item: any, itemIndex: number) => h('li', { key: `${key}:l${itemIndex}` }, ...markdownBlocks(item.tokens, `${key}:l${itemIndex}`)))))
+        break
+      }
+      case 'table': {
+        const align = (index: number): React.CSSProperties | undefined => {
+          const value = token.align?.[index]
+          return value ? { textAlign: value } : undefined
+        }
+        out.push(h('div', { key, className: 'rc-md-table-wrap' },
+          h('table', { className: 'rc-md-table' },
+            h('thead', null, h('tr', null, ...(token.header ?? []).map((cell: any, cellIndex: number) => h('th', { key: `h${cellIndex}`, style: align(cellIndex) }, ...inlineTokens(cell.tokens, `${key}:h${cellIndex}`))))),
+            h('tbody', null, ...(token.rows ?? []).map((row: any[], rowIndex: number) => h('tr', { key: `r${rowIndex}` }, ...row.map((cell: any, cellIndex: number) => h('td', { key: `c${cellIndex}`, style: align(cellIndex) }, ...inlineTokens(cell.tokens, `${key}:r${rowIndex}:c${cellIndex}`)))))))))
+        break
+      }
+      case 'hr': out.push(h('hr', { key, className: 'rc-md-hr' })); break
+      case 'html': out.push(h('p', { key, className: 'rc-md-html' }, token.text ?? token.raw ?? '')); break
+      default:
+        if (token.tokens?.length) out.push(h('p', { key }, ...inlineTokens(token.tokens, key)))
+        else if (token.text) out.push(h('p', { key }, token.text))
+    }
+  }
+  return out
+}
+export function Markdown({ text, streaming = false }: { text: string; streaming?: boolean; cwd?: string }) {
+  // DSH 0.3 ships its rich Markdown renderer as a dynamic module-table bundle
+  // tied to the host's React instance. The standalone phone UI keeps its own
+  // React tree, so it renders Markdown locally as safe React nodes instead.
+  const blocks = React.useMemo(() => {
+    try { return markdownBlocks(marked.lexer(text ?? '', { gfm: true, breaks: true }) as any[], 'md') }
+    catch { return [h('p', { key: 'fallback' }, text ?? '')] }
+  }, [text])
+  return h('div', { className: 'rc-markdown', 'data-streaming': streaming ? 'true' : undefined }, ...blocks)
 }
 
 export function Chat({ ctx, sessionId, onSession }: { ctx: Host; sessionId: string; onSession: (id: string) => void }): React.ReactElement {
-  const missing = missingCapabilities(ctx, ['sessions.retain', 'uiConversation.binding', 'uiSession.sessionStatus.getSnapshot', 'conversation.fileUploads.getSnapshot', 'conversation.sendSession'])
+  const missing = missingCapabilities(ctx, ['sessions.retain', 'uiConversation.binding', 'uiSession.pendingInteractions.getSnapshot', 'conversation.fileUploads.getSnapshot', 'conversation.sendSession'])
   return missing.length ? h(CapabilityNotice, { missing }) : h(ReadyChat, { ctx, sessionId, onSession })
 }
 function ReadyChat({ ctx, sessionId, onSession }: { ctx: Host; sessionId: string; onSession: (id: string) => void }): React.ReactElement {
@@ -37,7 +116,7 @@ function ReadyChat({ ctx, sessionId, onSession }: { ctx: Host; sessionId: string
   React.useEffect(() => {
     let live = true
     let ref: Host
-    try { ref = ctx.sessions.retain(sessionId, { source: 'controllerOperation' }) }
+    try { ref = ctx.sessions.retain(sessionId, { source: 'controllerOperation', facets: { conversation: true } }) }
     catch (failure) { setOpenError(failure instanceof Error ? failure.message : String(failure)); return }
     ref.ready.then((next: Host) => { if (live) setBinding(next) }, (failure: Error) => { if (live) setOpenError(failure.message) })
     return () => { live = false; ref.release() }
@@ -64,13 +143,17 @@ function Blocks({ ctx, sessionId, blocks, streaming = false }: { ctx: Host; sess
 function BoundChat({ ctx, binding, sessionId, onSession }: { ctx: Host; binding: Host; sessionId: string; onSession: (id: string) => void }): React.ReactElement {
   const session = useStore(binding.session)
   const conversation = React.useMemo(() => ctx.uiConversation.binding(binding), [ctx, binding])
-  const chatSource = React.useMemo(() => conversation.target('chat'), [conversation])
+  const chatSource = React.useMemo(() => { const source = conversation.target('chat'); conversation.activate('chat'); return source }, [conversation])
   const chat = useStore(chatSource)
-  const statuses = useStore(ctx.uiSession.sessionStatus)
-  const pending = pendingInteraction(statuses, sessionId)
+  const pendingBySession = useStore(ctx.uiSession.pendingInteractions)
+  const pending = pendingInteraction(pendingBySession, sessionId)
   const uploads = useStore(ctx.conversation.fileUploads)
   const [draft, setDraft] = React.useState(() => cachedText(`dsrc-draft:${sessionId}`))
   const [attachments, setAttachments] = React.useState<Host[]>([]), [view, setView] = React.useState('chat')
+  const attachmentsRef = React.useRef(attachments); attachmentsRef.current = attachments
+  // Switching sessions or closing the page must not leave uploaded draft bytes behind on the computer.
+  React.useEffect(() => () => { for (const attachment of attachmentsRef.current) { try { ctx.conversation.releaseDraftAttachment(attachment.id) } catch { /* already released by the Host */ } } }, [ctx])
+  const uploadBlocked = attachments.some((a: Host) => uploads[a.id]?.status !== 'ready'), uploadFailed = attachments.some((a: Host) => uploads[a.id]?.status === 'error')
   const [follow, setFollow] = React.useState(true), [model, setModel] = React.useState('')
   /** The sheet above the message box: thinking effort, permissions, agent, tool trace. */
   const [options, setOptions] = React.useState(false)
@@ -80,12 +163,12 @@ function BoundChat({ ctx, binding, sessionId, onSession }: { ctx: Host; binding:
   const commands = useLoad<Host[]>(async () => {
     const list = ctx.remote?.commands?.list
     if (typeof list !== 'function') return []
-    const rows = value<Host[]>(await list.call(ctx.remote.commands, sessionId))
+    const rows = value<Host[]>(await ctx.remote.commands.list(sessionId))
     return Array.isArray(rows) ? rows : []
   }, [ctx, sessionId])
   const scroll = React.useRef<HTMLDivElement>(null), picker = React.useRef<HTMLInputElement>(null), input = React.useRef<HTMLTextAreaElement>(null)
   const action = useAction()
-  const models = useLoad<Host>(() => callRemote(ctx, 'session', 'modelCatalog').then(value), [ctx])
+  const models = useLoad<Host>(() => callRemote(ctx, 'models', 'catalog').then(value), [ctx])
   const permissions = useLoad<Host>(() => callRemote(ctx, 'permissionPresets', 'catalog').then(value), [ctx])
   const presets = useLoad<Host>(() => callRemote(ctx, 'agentPresets', 'list').then(value), [ctx])
   const permissionSource = React.useMemo(() => binding.session.projections.faceOf('permissions'), [binding])
@@ -114,6 +197,7 @@ function BoundChat({ ctx, binding, sessionId, onSession }: { ctx: Host; binding:
   }, '')
   const send = async () => {
     if (!draft.trim() && !attachments.length) return
+    if (uploadBlocked) { action.setError(uploadFailed ? '有附件上传失败，请点附件旁的重试或移除后再发送。' : '附件仍在上传，请稍候。'); return }
     // A line that begins with the name of one of the session's commands is that command, as on the computer.
     const typed = /^\/([^\s/]+)/.exec(draft.trim())
     if (typed && commandNames.has(typed[1]!) && !attachments.length) {
@@ -127,6 +211,14 @@ function BoundChat({ ctx, binding, sessionId, onSession }: { ctx: Host; binding:
       value(outcome); setDraft(''); setAttachments([]); setFollow(true)
     }, '')
     return result
+  }
+  const uploadLabel = (id: string) => {
+    const upload = uploads[id]
+    if (!upload) return ' · 等待上传'
+    if (upload.status === 'ready') return ' · 已就绪'
+    if (upload.status === 'error') return ' · 上传失败'
+    if (typeof upload.loaded === 'number') return ` · 上传中 ${Math.max(1, Math.round(upload.loaded / 1024))}${typeof upload.total === 'number' && upload.total > 0 ? ` / ${Math.max(1, Math.round(upload.total / 1024))}` : ''} KB`
+    return ' · 上传中'
   }
   const content = chatContent(chat)
   const modelOptions = (models.data?.groups ?? []).flatMap((provider: Host) => (provider.models ?? []).map((m: Host) => ({ provider: provider.id, providerName: provider.name || provider.label || provider.id, model: m.id ?? m.model, name: m.name ?? m.id ?? m.model, reasoning: m.reasoning })))
@@ -260,11 +352,13 @@ function BoundChat({ ctx, binding, sessionId, onSession }: { ctx: Host; binding:
     h('div', { className: 'rc-composer-wrap' },
       pending ? h(Interaction, { key: pending.key, pending }) : null,
       action.error || session.promptError ? h('div', { className: 'rc-error', role: 'alert' }, action.error || session.promptError?.message || '消息提交失败，请检查连接。不会自动重复发送。') : null,
+      uploadFailed ? h('div', { className: 'rc-error', role: 'alert' }, '有附件上传失败。请点附件旁的“重试”或移除后再发送。') : null,
       menu ? plusMenu : null,
       options ? sheet : null,
       h('div', { className: 'rc-composer' },
-        attachments.length ? h('div', { className: 'rc-attachments' }, ...attachments.map(a => h('span', { key: a.id, className: 'rc-chip' }, a.name || a.file?.name || '附件', uploads[a.id]?.phase ? ` · ${uploads[a.id].phase}` : '',
-          h('button', { className: 'rc-text', 'aria-label': '移除附件', onClick: () => { ctx.conversation.releaseDraftAttachment(a.id); setAttachments(previous => previous.filter(x => x.id !== a.id)) } }, '×')))) : null,
+        attachments.length ? h('div', { className: 'rc-attachments' }, ...attachments.map(a => h('span', { key: a.id, className: 'rc-chip' }, a.name || a.file?.name || '附件', uploadLabel(a.id),
+          uploads[a.id]?.status === 'error' ? h('button', { type: 'button', className: 'rc-text', onClick: () => { ctx.conversation.retryFileUpload(sessionId, a.id) } }, '重试') : null,
+          h('button', { type: 'button', className: 'rc-text', 'aria-label': '移除附件', onClick: () => { ctx.conversation.releaseDraftAttachment(a.id); setAttachments(previous => previous.filter(x => x.id !== a.id)) } }, '×')))) : null,
         h('textarea', { 'aria-label': '消息', placeholder: '给 DSH 发消息', value: draft, rows: 1, ref: input,
           onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => setDraft(event.target.value),
           onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -275,14 +369,14 @@ function BoundChat({ ctx, binding, sessionId, onSession }: { ctx: Host; binding:
             if (event.ctrlKey || event.metaKey || (keyboard && !event.shiftKey)) { event.preventDefault(); void send() }
           } }),
         h('div', { className: 'rc-composer-bar' },
-          h('input', { type: 'file', accept: '*/*', multiple: true, hidden: true, ref: picker, onChange: (event: React.ChangeEvent<HTMLInputElement>) => { try { setAttachments(previous => [...previous, ...ctx.conversation.createDrafts(sessionId, Array.from(event.target.files || []))]) } catch (e) { action.setError(String(e)) }; event.target.value = '' } }),
+          h('input', { type: 'file', accept: '*/*', multiple: true, hidden: true, ref: picker, onChange: (event: React.ChangeEvent<HTMLInputElement>) => { try { setAttachments(previous => [...previous, ...ctx.conversation.createDrafts(sessionId, Array.from(event.target.files || []), true)]) } catch (e) { action.setError(String(e)) }; event.target.value = '' } }),
           h('button', { className: 'rc-round rc-plain', 'aria-label': '添加文件或使用指令', 'aria-expanded': menu, onClick: () => { setMenu(!menu); setOptions(false) } }, h(Icon, { name: 'plus' })),
           h('button', { className: 'rc-round rc-plain', 'aria-label': '会话选项', 'aria-expanded': options, onClick: () => { setOptions(!options); setMenu(false) } }, h(Icon, { name: 'sliders' })),
           modelOptions.length ? h(Picker, { className: 'rc-model', label: '会话模型', value: model, disabled: action.busy, placeholder: '选择模型', onChange: pickModel,
             // The same model can be offered by several providers: list them under the provider's name.
             choices: modelOptions.map((m: Host) => ({ value: `${m.provider}/${m.model}`, label: m.name, group: m.providerName })) }) : h('span', { className: 'rc-model rc-muted' }, '默认模型'),
           session.running ? h('button', { className: 'rc-round rc-stop', 'aria-label': '停止生成', onClick: () => { void action.run(() => binding.session.cancel(), '') } }, h(Icon, { name: 'stop' })) : null,
-          h('button', { className: 'rc-round rc-send', 'aria-label': '发送消息', disabled: action.busy || (!draft.trim() && !attachments.length), onClick: () => { void send() } }, h(Icon, { name: 'send' }))))))
+          h('button', { className: 'rc-round rc-send', 'aria-label': '发送消息', disabled: action.busy || uploadBlocked || (!draft.trim() && !attachments.length), onClick: () => { void send() } }, h(Icon, { name: 'send' }))))))
 }
 function Subtasks({ ctx, sessionId, onSession }: { ctx: Host; sessionId: string; onSession: (id: string) => void }) {
   const list = useStore(ctx.sessions.list)
@@ -292,7 +386,7 @@ function Subtasks({ ctx, sessionId, onSession }: { ctx: Host; sessionId: string;
 function Interaction({ pending }: { pending: Host }) {
   const action = useAction(), [answers, setAnswers] = React.useState<Record<string, string>>({})
   return h('section', { className: 'rc-card rc-approval' },
-    pending.kind === 'approval' ? h(React.Fragment, null, h('h3', null, '需要你的批准'), h('p', null, pending.toolName), h('p', { className: 'rc-muted' }, typeof pending.displayReason === 'string' ? pending.displayReason : pending.reason), h('div', { className: 'rc-actions' }, h('button', { disabled: action.busy || !pending.answerable, onClick: async () => { void action.run(() => pending.answer('rejected'), '') } }, '拒绝'), h('button', { className: 'rc-primary', disabled: action.busy || !pending.answerable, onClick: async () => { void action.run(() => pending.answer('allowed-once'), '') } }, '允许这一次'))) :
+    pending.kind === 'approval' ? h(React.Fragment, null, h('h3', null, '需要你的批准'), h('p', null, pending.toolName), h('p', { className: 'rc-muted' }, label(pending.displayReason, typeof pending.reason === 'string' ? pending.reason : '')), h('div', { className: 'rc-actions' }, h('button', { disabled: action.busy || !pending.answerable, onClick: async () => { void action.run(() => pending.answer('rejected'), '') } }, '拒绝'), h('button', { className: 'rc-primary', disabled: action.busy || !pending.answerable, onClick: async () => { void action.run(() => pending.answer('allowed-once'), '') } }, '允许这一次'))) :
     Array.isArray(pending.questions) ? h(Question, { pending }) : h('p', { className: 'rc-notice' }, '会话正在等待一项这个页面还不支持的确认，请在电脑上处理。'),
     action.error ? h('p', { className: 'rc-error', role: 'alert' }, action.error) : null)
 }
@@ -309,7 +403,3 @@ function Question({ pending }: { pending: Host }) {
     h('button', { className: 'rc-primary', disabled: action.busy || state.closed || state.channel === 'none' || pending.questions.some((q: Host) => !selected[q.id]?.length && !custom[q.id]?.trim()), onClick: () => { void action.run(() => pending.answer({ answers: pending.questions.map((q: Host) => ({ id: q.id, selected: selected[q.id] ?? [], ...(custom[q.id]?.trim() ? { custom: (custom[q.id] ?? '').trim() } : {}) })) }), '') } }, '提交回答'),
     action.error ? h('p', { className: 'rc-error' }, action.error) : null)
 }
-
-
-
-

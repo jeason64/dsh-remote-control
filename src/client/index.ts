@@ -18,8 +18,18 @@ interface Status {
 interface ClientContext {
   effect(run: () => void | (() => void), label?: string): void
   slots: { inject(name: string, setup: () => unknown): void; register(meta: Record<string, unknown>, render: (props: any) => unknown): unknown }
+  connection?: { rpc?: { call(channel: string, endpoint: string, payload: unknown): Promise<HostRpcResult> } }
 }
+type HostRpcResult = { ok: true; value: unknown } | { ok: false; error?: { message?: string } }
+type HostRpc = { call(channel: string, endpoint: string, payload: unknown): Promise<HostRpcResult> }
+/** DSH 0.3 client Connection RPC; captured by apply so exported command helpers can reach the Host without misusing the Desktop RPC carrier as a raw fetch. */
+let hostRpc: HostRpc | undefined
 export async function command(input: Record<string, unknown>): Promise<Status> {
+  if (hostRpc) {
+    const result = await hostRpc.call('/dsh-remote-control', 'manage', input)
+    if (!result.ok) throw new Error(result.error?.message ?? '操作失败。')
+    return result.value as Status
+  }
   const transport = (globalThis as unknown as { __DSH_TRANSPORT__?: { fetch?: typeof fetch } }).__DSH_TRANSPORT__?.fetch ?? fetch
   const response = await transport(ROUTE, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) })
   const data = await response.json()
@@ -39,7 +49,7 @@ function icon(): React.ReactNode { return h('svg', { viewBox: '0 0 24 24', fill:
 const when = (time: number) => new Date(time).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 /** One authorized device: where it paired, when it was used, a name the user can change. */
-function DeviceRow({ device, disabled, act }: { device: Status['devices'][number]; disabled: boolean; act: (action: string, fields?: Record<string, unknown>) => Promise<void> }): React.ReactElement {
+function DeviceRow({ device, disabled, act }: { device: Status['devices'][number]; disabled: boolean; act: (action: string, fields?: Record<string, unknown>) => Promise<unknown> }): React.ReactElement {
   const [name, setName] = React.useState<string | null>(null)
   const save = () => { const next = name?.trim(); setName(null); if (next && next !== device.name) void act('rename', { id: device.id, name: next }) }
   return h('div', { className: 'dsrc-device dsrc-row' },
@@ -57,7 +67,8 @@ function DeviceRow({ device, disabled, act }: { device: Status['devices'][number
 
 export function RemoteControlPanel(): React.ReactElement {
   const [state, setState] = React.useState<Status | null>(null)
-  const [error, setError] = React.useState('')
+  const [readError, setReadError] = React.useState('')
+  const [actionError, setActionError] = React.useState('')
   const [working, setWorking] = React.useState(false)
   const [proxy, setProxy] = React.useState('')
   const [notice, setNotice] = React.useState('')
@@ -65,29 +76,36 @@ export function RemoteControlPanel(): React.ReactElement {
   const [toast, setToast] = React.useState(''), toastTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const say = (text: string) => { setToast(text); clearTimeout(toastTimer.current); toastTimer.current = setTimeout(() => setToast(''), 2200) }
   React.useEffect(() => () => clearTimeout(toastTimer.current), [])
-  const mounted = React.useRef(true), pending = React.useRef(false)
+  const mounted = React.useRef(true), pending = React.useRef(false), revision = React.useRef(0)
+  const refreshTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const refresh = React.useCallback(async () => {
     if (pending.current) return
     pending.current = true
-    try { const data = await command({ action: 'status' }); if (mounted.current) { setState(data); setError('') } }
-    catch (failure) { if (mounted.current) setError(failure instanceof Error ? failure.message : '状态读取失败。') }
+    const ticket = revision.current
+    try { const data = await command({ action: 'status' }); if (mounted.current && ticket === revision.current) { setState(data); setReadError('') } }
+    catch (failure) { if (mounted.current && ticket === revision.current) setReadError(failure instanceof Error ? failure.message : '状态读取失败。') }
     finally { pending.current = false }
   }, [])
   React.useEffect(() => {
     mounted.current = true; void refresh(); const timer = setInterval(() => { void refresh() }, 2000)
-    return () => { mounted.current = false; clearInterval(timer) }
+    return () => { mounted.current = false; clearInterval(timer); clearTimeout(refreshTimer.current) }
   }, [refresh])
   const act = async (action: string, fields: Record<string, unknown> = {}) => {
-    setWorking(true); setNotice('')
+    revision.current += 1
+    setWorking(true); setNotice(''); setActionError('')
     try {
       const data = await command({ action, ...fields })
+      if (!mounted.current) return true
+      // Ignore a status read that began while this mutation was in flight.
+      revision.current += 1
       if (data.links) setState(data)
       else if (action === 'switch') { setNotice('已提交切换，当前访问即将断开。请使用新入口重新连接。') }
       else if (action === 'stop') { setState(previous => previous ? { ...previous, enabled: false, phase: 'off', links: [], qr: undefined } : previous); setNotice('远程连接已关闭，设备授权保留。') }
-      else { setNotice('操作已提交。'); setTimeout(() => { void refresh() }, 200) }
-      setError('')
-    } catch (failure) { setError(failure instanceof Error ? failure.message : '操作失败。') }
-    finally { setWorking(false) }
+      else { setNotice('操作已提交。'); clearTimeout(refreshTimer.current); refreshTimer.current = setTimeout(() => { void refresh() }, 200) }
+      setActionError('')
+      return true
+    } catch (failure) { if (mounted.current) setActionError(failure instanceof Error ? failure.message : '操作失败。'); return false }
+    finally { if (mounted.current) setWorking(false) }
   }
   const copy = async (url: string) => {
     try { await navigator.clipboard.writeText(url); setNotice(''); say('已复制配对链接') }
@@ -101,7 +119,8 @@ export function RemoteControlPanel(): React.ReactElement {
   React.useEffect(() => {
     if (!state?.enabled || !expired || state.busy || renewing.current || (state.local && state.requests.length)) return
     renewing.current = true
-    void command({ action: 'refresh' }).then(setState, () => {}).finally(() => { renewing.current = false })
+    const ticket = revision.current
+    void command({ action: 'refresh' }).then(data => { if (mounted.current && ticket === revision.current) setState(data) }, () => {}).finally(() => { renewing.current = false })
   }, [state, expired])
   /** The way the user asked to change to while connected, awaiting their confirmation. */
   const [asking, setAsking] = React.useState<Way | null>(null)
@@ -111,7 +130,7 @@ export function RemoteControlPanel(): React.ReactElement {
     if (!state?.enabled) { void act('preferences', { mode }); return }
     setAsking(mode === state.activeMode ? null : mode)
   }
-  const change = async (mode: Way) => { setAsking(null); await act('preferences', { mode }); await act('switch') }
+  const change = async (mode: Way) => { setAsking(null); if (await act('preferences', { mode })) await act('switch') }
   const disabled = working || !!state?.busy
   const [accent] = useAccent()
   React.useEffect(() => { syncAccent(state?.accent, next => { void act('preferences', { accent: next }) }) }, [state?.accent])
@@ -128,7 +147,7 @@ export function RemoteControlPanel(): React.ReactElement {
             h('button', { key: id, type: 'button', 'aria-pressed': (state?.ui ?? 'custom') === id, disabled, onClick: () => { void act('preferences', { ui: id }) } }, title))),
         h('p', null, '下次打开或刷新手机页面时生效，无需重新配对。自定义界面异常时，也可直接打开原生界面。'),
         state?.local ? null : h('a', { href: '/?ui=native' }, '打开原生界面')),
-      h('p', { className: 'dsrc-note' }, '当前按 DSH 0.2.2-rc.5 接口适配。若部分功能提示服务缺失，请检查相关插件是否启用，或改用原生界面。'),
+      h('p', { className: 'dsrc-note' }, '当前按 DSH 0.3 接口适配。若部分功能提示服务缺失，请检查相关插件是否启用，或改用原生界面。'),
       h('div', { className: 'dsrc-ways', role: 'radiogroup', 'aria-label': '连接方式' },
         ...WAYS.map(way => h('button', { key: way.mode, type: 'button', role: 'radio', className: 'dsrc-way', 'aria-checked': shown === way.mode, disabled, onClick: () => choose(way.mode) },
           h('span', { className: 'dsrc-way-mark' }),
@@ -173,7 +192,7 @@ export function RemoteControlPanel(): React.ReactElement {
     h('section', { className: 'dsrc-surface' }, h('div', { className: 'dsrc-row' }, h('h3', null, '已授权设备'), state?.devices.length ? button('撤销全部', 'revokeAll', {}, 'dsrc-danger') : null),
       state?.devices.length ? state.devices.map(device => h(DeviceRow, { key: device.id, device, disabled, act })) : h('p', { className: 'dsrc-empty' }, '还没有配对设备。扫码并确认后，设备会出现在这里。'),
       h('p', { className: 'dsrc-note' }, '同一台手机用两种方式各连过一次，会有两条记录。“同一 Wi‑Fi”的授权 30 天不用后过期；“任意网络”的地址每次开启都会变，关闭连接后对应的记录自动清除。')),
-    error || state?.error ? h('div', { className: 'dsrc-error', role: 'alert' }, error || state?.error) : null,
+    actionError || readError || state?.error ? h('div', { className: 'dsrc-error', role: 'alert' }, actionError || readError || state?.error) : null,
     state?.warning ? h('p', { className: 'dsrc-note', role: 'status' }, state.warning) : null,
     notice ? h('p', { className: 'dsrc-note', role: 'status' }, notice) : null,
     toast ? h('div', { className: 'dsrc-toast', role: 'status', 'aria-live': 'polite' }, h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm5 12 5 5 9-10' })), toast) : null,
@@ -187,6 +206,7 @@ function PairingPrompt({ waiting, onDone }: { waiting: Waiting; onDone: () => vo
   const [working, setWorking] = React.useState(false), [error, setError] = React.useState('')
   const request = waiting.requests[0]
   React.useEffect(() => {
+    setError('')
     const element = dialog.current
     if (!element) return
     if (request && !element.open) element.showModal()
@@ -210,6 +230,10 @@ function PairingPrompt({ waiting, onDone }: { waiting: Waiting; onDone: () => vo
         h('button', { type: 'button', className: 'dsrc-button dsrc-primary', disabled: working, autoFocus: true, onClick: () => { void answer('approve') } }, '允许连接'))) : null)
 }
 function SidebarEntry({ wide }: { wide?: boolean }): React.ReactElement {
+  // The gateway-served native page is viewed on a phone (or through the remote
+  // gateway). Its sidebar footer already hosts this icon; there it returns to
+  // the custom interface directly instead of opening the desktop pairing panel.
+  const quickReturn = typeof window !== 'undefined' && (window as unknown as { __DSH_RC_REMOTE_NATIVE__?: boolean }).__DSH_RC_REMOTE_NATIVE__ === true
   const anchor = React.useRef<HTMLSpanElement>(null)
   const [inlineTarget, setInlineTarget] = React.useState<HTMLElement | null>(null)
   React.useLayoutEffect(() => {
@@ -218,17 +242,36 @@ function SidebarEntry({ wide }: { wide?: boolean }): React.ReactElement {
   }, [wide])
   const [open, setOpen] = React.useState(false), dialog = React.useRef<HTMLDialogElement>(null)
   const [waiting, setWaiting] = React.useState<Waiting>({ enabled: false, requests: [] })
+  const alive = React.useRef(true), checking = React.useRef(false), sequence = React.useRef(0)
   React.useEffect(() => { if (open) dialog.current?.showModal(); else dialog.current?.close() }, [open])
   const check = React.useCallback(async () => {
+    if (checking.current) return
+    checking.current = true
+    const ticket = ++sequence.current
     try {
       const next = await command({ action: 'requests' }) as unknown as Waiting
+      if (!alive.current || ticket !== sequence.current) return
       setWaiting(next)
-      syncAccent(next.accent, accent => { void command({ action: 'preferences', accent }).catch(() => {}) })
+      syncAccent(next.accent, accent => { if (alive.current) void command({ action: 'preferences', accent }).catch(() => {}) })
     } catch { /* the Host is restarting: ask again on the next tick */ }
+    finally { checking.current = false }
   }, [])
-  React.useEffect(() => { void check(); const timer = setInterval(() => { void check() }, 2500); return () => clearInterval(timer) }, [check])
+  React.useEffect(() => {
+    // The native remote page uses this control only as a return shortcut; it
+    // must not poll the owner-only management channel from a paired device.
+    if (quickReturn) return
+    alive.current = true
+    void check(); const timer = setInterval(() => { void check() }, 2500)
+    return () => { alive.current = false; sequence.current += 1; checking.current = false; clearInterval(timer) }
+  }, [check, quickReturn])
   const pending = waiting.requests.length > 0
-  const button = h('button', { type: 'button', className: 'dsrc-entry', title: pending ? '远程控制 · 有配对请求' : '远程控制', 'aria-label': '远程控制', onClick: () => setOpen(true) }, icon(), pending ? h('span', { className: 'dsrc-entry-dot' }) : null)
+  const button = h('button', {
+    type: 'button', className: 'dsrc-entry',
+    title: quickReturn ? '切换到自定义界面' : pending ? '远程控制 · 有配对请求' : '远程控制',
+    'aria-label': quickReturn ? '切换到自定义界面' : '远程控制',
+    'data-return-custom': quickReturn ? 'true' : undefined,
+    onClick: () => { if (quickReturn) { window.location.href = '/?ui=custom'; return } setOpen(true) },
+  }, icon(), pending && !quickReturn ? h('span', { className: 'dsrc-entry-dot' }) : null)
   return h(React.Fragment, null,
     h('span', { className: 'dsrc-entry-anchor', ref: anchor }, inlineTarget ? createPortal(button, inlineTarget) : button),
     h('dialog', { className: 'dsrc-dialog', ref: dialog, onCancel: () => setOpen(false), onClick: (event: React.MouseEvent<HTMLDialogElement>) => { if (event.target === event.currentTarget) { const r = event.currentTarget.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) setOpen(false) } } },
@@ -237,10 +280,16 @@ function SidebarEntry({ wide }: { wide?: boolean }): React.ReactElement {
 }
 export const inject = ['slots', 'connection']
 export function apply(ctx: ClientContext): void {
+  hostRpc = ctx.connection?.rpc
+  const nativePhone = typeof window !== 'undefined' && (window as unknown as { __DSH_RC_REMOTE_NATIVE__?: boolean }).__DSH_RC_REMOTE_NATIVE__ === true
   ctx.effect(() => installAccent(), 'remote-control accent colour')
   ctx.effect(() => { const style = document.createElement('style'); style.dataset.dshRemoteControl = 'true'; style.textContent = CSS; document.head.append(style); return () => style.remove() }, 'remote-control styles')
-  ctx.effect(() => registerNavIcon('远程控制'), 'remote-control: settings nav icon')
-  ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'copylee-remote-control', order: 65, label: () => '远程控制' }, () => h(RemoteControlPanel)))
+  // The paired-phone native page cannot (and must not) call the owner-only
+  // management channel. Its footer icon returns to the custom UI; do not mount
+  // a desktop pairing panel there that would poll and fail with HTTP 403.
+  if (!nativePhone) {
+    ctx.effect(() => registerNavIcon('远程控制'), 'remote-control: settings nav icon')
+    ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'copylee-remote-control', order: 65, label: () => '远程控制' }, () => h(RemoteControlPanel)))
+  }
   ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({ name: 'sidebar.footer.action', id: 'copylee-remote-control', order: 65 }, (props: { wide?: boolean }) => h(SidebarEntry, { wide: props?.wide })))
 }
-

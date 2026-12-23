@@ -1,7 +1,10 @@
-# dsh-remote-control
+# dsh-remote-control（DSH 0.3 社区兼容分支）
+
+> [!IMPORTANT]
+> 这是 [jeason64](https://github.com/jeason64) 基于 [copylee711 的原版 dsh-remote-control](https://github.com/copylee711/dsh-remote-control) 维护的社区兼容分叉，不是原作者官方发布，也不代表原作者为 DSH 0.3 兼容性背书。原版项目和原版 npm 包仍归原作者维护；本仓库只分发针对 DSH 0.3 的本地兼容改动，沿用 MIT 许可证并保留原作者署名。
 
 [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
-[![npm](https://img.shields.io/npm/v/@copylee/dsh-remote-control)](https://www.npmjs.com/package/@copylee/dsh-remote-control)
+[![Original npm package](https://img.shields.io/npm/v/@copylee/dsh-remote-control?label=upstream%20npm)](https://www.npmjs.com/package/@copylee/dsh-remote-control)
 
 DeepSeek Harness（DSH）的远程控制插件：手机扫码、在电脑上确认后，用手机浏览器继续自己电脑上的会话、处理审批、查看文件和管理设置。电脑上的桌面应用和 `dsh web` 界面保持原样。
 
@@ -26,25 +29,30 @@ DeepSeek Harness（DSH）的远程控制插件：手机扫码、在电脑上确�
 | 断线提示 | 手机与电脑失去联系时，界面顶部主动提示，恢复后自动重新读取状态；发送、审批、安装等写操作不会自动重放 |
 | 强调色 | 陶土橙、蓝色、黑色三选一，电脑面板、配对页、手机界面以及 copylee 的其他插件共用同一个选择 |
 
-## 安装
+## 安装本分支
 
-DSH 桌面版：**插件 → 添加插件**，输入 `@copylee/dsh-remote-control`，安装后启用。
+本分支没有发布到 npm。npm 上的 `@copylee/dsh-remote-control` 是原作者维护的版本，安装或升级它不会得到这里的 0.3 兼容改动。
 
-命令行（`dsh web` 等其他 profile）：
+目前推荐从源码以本地链接方式试用：
 
 ```bash
-dsh plugin --profile web add @copylee/dsh-remote-control@latest
+git clone https://github.com/jeason64/dsh-remote-control.git
+cd dsh-remote-control
+pnpm install
+pnpm build
 ```
 
-桌面应用和 `dsh web` 使用各自的 profile，需要分别安装。
+然后在 DSH 桌面版打开 **插件 → 添加插件**，输入克隆下来的仓库目录绝对路径（以 link 方式安装），启用 **远程控制**。仓库已提交构建后的 `lib/`，但首次安装仍需要 `pnpm install` 准备运行时依赖。若你此前装过原版，请先禁用或移除原版，避免同一插件重复注册。桌面应用和 `dsh web` 使用各自的 profile，需要分别安装。
 
-要求：自插件 0.2.11 起，DSH 最低版本为 0.2.2-rc.1（0.2.1 系列请用 0.2.10），Node.js 22.19+ 或 24+。“任意网络”需要电脑能访问 Cloudflare；手机不需要代理。
+要求：本分支 **0.2.13** 面向 DSH `^0.3.0-rc.4`（0.3.0 系列，仅在 0.3.0-rc.4 上做过实机验证），使用 DSH 自带的 Node.js 24.22.3+ 或 26.13.1+。“任意网络”需要电脑能访问 Cloudflare；手机不需要代理。
 
 手机默认界面可在「设置 → 远程控制 → 手机连接后使用的界面」选择，刷新手机页面后生效，无需重新配对。自定义界面的设置页及错误提示提供「打开原生界面」。也可在已配对的网关地址后加 `/?ui=native` 临时打开原生界面，或用 `/?ui=custom` 返回自定义界面；临时切换不修改默认选项，两种界面使用相同的配对和撤销权限。
 
+原生界面不再向页面右下角注入固定的「返回自定义界面」链接，不会遮挡对话、输入框或其他悬浮控件。从网关打开原生界面时，返回自定义界面的方式是：点手机原生界面左上角的侧边栏按钮，再点侧栏底部带「返回自定义界面」提示的手机图标即可直接切回；也可直接访问 `/?ui=custom`，或从刚才的自定义界面按浏览器返回键回来。电脑本机 DSH 里的手机图标仍打开远程控制面板。
+
 ## 使用
 
-点击左侧栏底部的手机图标，或打开 **设置 → 远程控制**。
+在电脑上，点击左侧栏底部的手机图标，或打开 **设置 → 远程控制**。
 
 1. 选择“同一 Wi‑Fi”或“任意网络”，点击“开启远程连接”。“任意网络”首次开启会下载 Cloudflare 的连接组件，并在确认公网地址可用后才显示二维码。
 2. 用手机扫描二维码，或打开复制的链接。
@@ -104,9 +112,28 @@ DSH Host 的 Web 服务  /api/remote.mux（WebSocket）、/plugins/*、文件接
 
 - 手机界面是随插件发布的独立前端：它启动宿主的客户端服务来读写会话和设置，界面本身由插件渲染。
 - Cloudflare Quick Tunnel 不支持 SSE，远程引导脚本把宿主的 `/plugins/events` 事件流改由 WebSocket 传输，保留事件顺序、`Last-Event-ID` 和重连。
-- 第三方插件的设置页通过兼容容器显示，涉及 DSH 内部渲染接口；宿主升级改变该接口时，对应页面会提示不可用，其余功能不受影响。0.2.11 的客户端运行时已对齐 0.2.2-rc.5；原生界面优先使用宿主自带的前端，版本始终与宿主一致，找不到时才用插件内置的那份。
+- 第三方插件的设置页通过兼容容器显示，涉及 DSH 内部渲染接口；宿主升级改变该接口时，对应页面会提示不可用，其余功能不受影响。本兼容分支 0.2.12 的客户端运行时与共享 React 已对齐 DSH 0.3.0-rc.4；原生界面优先使用宿主自带的前端，版本始终与宿主一致，找不到时才用插件内置的那份。
 
 更多细节见 [功能对应清单](docs/features.md)、[验证记录](docs/verification.md)、[调研记录](docs/research.md) 和 [UI 规格](docs/ui-spec.md)。
+
+## DSH 0.3 兼容分支（0.2.13）
+
+本仓库基于上游 0.2.11（提交 `08eece1`）继续开发，保留上游 Git 历史，针对 DSH 0.3.0-rc.4 与 React 19 重新对齐，不修改 DSH 安装目录：
+
+- 宿主内部会话改用 Token 提供方公开的 `webserver/entry-url` 交换本机认证 Cookie；本机管理路由改用 `connection.admit()`；桌面面板改走 Connection 0.3 的通用 RPC 通道 `/dsh-remote-control/manage`，网关拒绝已配对手机直接访问该本机通道。
+- 构建与运行时依赖从 DSH 0.2.2-rc.5 升级到 0.3.0-rc.4（Cordis 4.2.1、Loader 1.2.1、React 19）。自定义手机界面不再自建旧模块表，而是引导宿主自己的 0.3 模块系统、预取立即加载包并复用宿主的 React/React DOM 实例，因此宿主组件与插件设置兼容页面可以在手机界面内正常挂载。
+- 自定义手机界面适配新的 Session 保留语义（`facets.conversation`）、`uiSession.pendingInteractions`、`models.catalog`、`pluginManager.listBundles({})` 与新版工作区文件接口。
+- 回复的 Markdown 由随插件打包的 marked 解析，再以 React 节点安全渲染（不使用 `innerHTML`），支持标题、列表、强调、链接、引用、代码块与表格。
+- 原生界面继续直接使用宿主自带的 0.3 前端与资源，只由网关注入配对 Cookie。
+- 手机端原生界面不再在设置中挂载仅限电脑本机的配对面板；点侧栏底部的手机图标可直接切回自定义界面。
+- 定时任务的新建、编辑、删除和执行记录改用 rc.4 的 `schedule.create / schedule.edit / schedule.history` 契约；取消插件安装、附件上传门控与重试、本地化审批说明等也已修正。
+- 启动令牌等待支持超时和取消，修复冷启动时桌面 RPC `/dsh-remote-control/manage` 偶发 HTTP 405，以及停止/卸载时的等待竞态。
+
+### 验证边界与已知限制
+
+这是社区兼容分支，不是经过原作者或完整测试矩阵认证的正式版本。已在 Windows 桌面 DSH 0.3.0-rc.4 上实测：桌面面板连接与状态、原生手机页加载、自定义手机界面读取历史、继续会话并收到回复、模型/权限/Agent 选项、文件浏览、宿主账号页及插件设置兼容页。
+
+0.2.13 的定时任务写操作、插件安装取消、失败附件重试和真实审批卡片已经按 rc.4 类型与实现修正并通过编译，但尚未逐项在真机界面做端到端回归；凭据删除、真实设备撤销、更多第三方插件页面也需要实际使用确认。上游遗留的 Vitest 用例仍有 10 项未适配 rc.4（0.2.13 时 35/45 通过），因此 CI 仅执行类型检查、构建和打包检查。请不要把它当作无风险的生产远程管理入口，使用前请阅读下面的安全说明并自行评估。
 
 ## 开发
 
@@ -122,6 +149,11 @@ node scripts/check-package.mjs   # 检查打包内容
 
 本地联调：DSH 桌面版“添加插件”里填本仓库目录路径（以 link 方式安装），`pnpm build` 后重启 DSH 生效。
 
+## 本地兼容维护记录
+
+- **0.2.13**：定时任务的创建、编辑、删除和执行记录改用 DSH 0.3.0-rc.4 的 `schedule.create/edit/history` 契约；取消插件安装不再误报成功；手机原生页不再挂载仅限本机的桌面配对面板；附件未就绪时禁止发送，并支持失败重试与离开会话时释放草稿；审批优先显示宿主本地化的说明。启动令牌等待增加单次超时、总等待上限和取消信号，停止或卸载可立即中断等待；公网地址探针使用序号隔离，旧地址的结果不会覆盖新地址；过期授权清理写盘失败时回滚内存。
+- **0.2.12**：冷启动时先同步注册桌面管理 RPC，再等待宿主令牌提供者，修复启动阶段 `/dsh-remote-control/manage` 返回 HTTP 405。
+
 ## 致谢
 
 实现时参考了 [dsh-remote-web-ui](https://github.com/zhu1090093659/dsh-web/tree/main/packages/dsh-remote-web-ui)、[DSH Remote](https://github.com/mrRisega/dsh-remote/tree/main/packages/dsh-remote-web) 和 [untun](https://github.com/unjs/untun)。本项目为独立实现，不使用这些项目作者的中继服务。DSH 0.2.2 的兼容修复基于 andre6226 在 [#3](https://github.com/copylee711/dsh-remote-control/issues/3) 中提供的补丁。
@@ -132,4 +164,4 @@ node scripts/check-package.mjs   # 检查打包内容
 
 ## 许可证
 
-MIT
+[MIT](LICENSE)。原版 Copyright (c) 2026 Copy（copylee）；本分叉保留原始许可证与版权声明，并在 Git 历史、作者字段及本说明中持续标明原作者与上游来源。分叉新增的兼容修改同样按 MIT 许可证提供，不附带任何担保。

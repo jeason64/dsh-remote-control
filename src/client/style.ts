@@ -94,6 +94,9 @@ export const CSS = `
 .dsrc-inline-action{display:inline-flex;align-items:center;flex:none}
 .dsrc-entry{position:relative;flex:none}
 .dsrc-entry:hover{background:#77736c15}
+.dsrc-entry[data-return-custom=true]{color:var(--dsw-alias-state-business-primary,#3D63E6)}
+/* A caption inside the open sidebar, never a fixed layer over the conversation. */
+.dsrc-entry[data-return-custom=true]::before{content:'返回自定义界面';position:absolute;right:0;bottom:calc(100% + 8px);white-space:nowrap;pointer-events:none;padding:5px 9px;border-radius:8px;border:1px solid color-mix(in srgb,CanvasText 22%,transparent);background:Canvas;color:CanvasText;font:12px/1.35 var(--dsh-font-family,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif);box-shadow:0 2px 8px #0000001a}
 .dsrc-entry-dot{position:absolute;top:6px;right:6px;width:8px;height:8px;border-radius:50%;background:#D97757;box-shadow:0 0 0 2px var(--dsw-alias-background-primary,#fff)}
 .dsrc-dialog.dsrc-prompt{width:min(400px,calc(100vw - 32px))}
 .dsrc-prompt-device{font-size:15px;font-weight:600;margin-top:12px!important}

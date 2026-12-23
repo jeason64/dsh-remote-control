@@ -2,8 +2,8 @@ node_modules/
 .qa/
 lib/types/**/*.js
 lib/types/**/*.js.map
+lib/types/
 *.tgz
 playwright-report/
 test-results/
 package-manifest.json
-lib/
